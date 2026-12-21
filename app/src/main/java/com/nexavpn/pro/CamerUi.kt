@@ -226,31 +226,6 @@ suspend fun measurePing(host: String, port: Int): Long? = withContext(Dispatcher
 
 // ---------------------------------------------------------------- Splash
 
-@Composable
-fun CamerSplash(onFinished: () -> Unit) {
-    LaunchedEffect(Unit) {
-        delay(1200)
-        onFinished()
-    }
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        Image(
-            painter = painterResource(R.drawable.splash_screen),
-            contentDescription = "CAMER VPN",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            CircularProgressIndicator(color = CBlue, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.height(12.dp))
-            Text("Veuillez patienter...", color = Muted, fontSize = 13.sp)
-            Text("by Muslim Tech Dev", color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-        }
-    }
-}
-
 // ---------------------------------------------------------------- en-tête
 
 @Composable
@@ -384,7 +359,7 @@ fun CamerHome(vm: AppViewModel, s: Session, onMenu: () -> Unit, onPremium: () ->
     val haptic = LocalHapticFeedback.current
     val days = s.daysLeft()
     val lim = s.limitBytes
-    val used = s.usedBytes + (if (VpnState.connected) VpnState.sessionBytes else 0L)
+    val used = Usage.shown(s)
     val expired = days != null && days <= 0
     val limitReached = lim != null && used >= lim
     val supported = s.type in setOf("ssh", "vmess", "vless", "trojan", "udp", "dnst", "slowdns")

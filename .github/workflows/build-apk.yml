@@ -126,9 +126,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK="$(ls app/build/outputs/apk/*/*.apk | head -n 1)"
-          NAME="CamerVPN-v1.0.0-build${{ github.run_number }}.apk"
+          NAME="CamerVPN-v1.0.1-build${{ github.run_number }}.apk"
           cp "$APK" "$NAME"
-          gh release create "v1.0.0" "$NAME" \
-            --title "CAMER VPN v1.0.0" \
-            --notes "🛡️ **CAMER VPN v1.0.0** — Première version : nouveau design néon bleu, bouton CONNECTER, écran Connecté, liste des serveurs avec ping réel, Protection, Paramètres." \
-            --latest || gh release upload "v1.0.0" "$NAME" --clobber
+          gh release create "v1.0.1" "$NAME" \
+            --title "CAMER VPN v1.0.1" \
+            --notes "🛡️ **CAMER VPN v1.0.1** — Nouvel écran d'ouverture et nouvel écran d'activation propres à CAMER. Consommation de données enregistrée : elle ne revient plus à zéro après déconnexion/reconnexion." \
+            --latest || gh release upload "v1.0.1" "$NAME" --clobber

@@ -326,7 +326,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
             when {
                 s != null -> MainShell(vm, s)
                 showTrial -> TrialScreen(vm, onBack = { showTrial = false })
-                else -> ActivationScreen(vm, onTrial = { showTrial = true })
+                else -> CamerWelcome(vm, onTrial = { showTrial = true })
             }
         }
     }
