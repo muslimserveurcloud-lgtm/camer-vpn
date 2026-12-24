@@ -46,6 +46,9 @@ class NexaVpnService : VpnService() {
     @Volatile private var nativeStarted = false
     @Volatile private var proxyMode = false
     @Volatile private var unsentBytes = 0L
+    /** Identifiant unique de la connexion en cours, envoyé à report_usage. */
+    @Volatile private var sessionId: String = ""
+    @Volatile private var confirmedTotal = 0L
     @Volatile private var token: String? = null
     @Volatile private var freeServerId: String = ""
     @Volatile private var freeLimit: Long = 0L
@@ -171,9 +174,16 @@ class NexaVpnService : VpnService() {
             stopSelf()
             return
         }
+        if (session.type == "udp" || session.type == "dnst" || session.type == "slowdns") {
+            VpnState.status = "UDP Custom et Slow DNS ne sont pas encore disponibles dans cette version."
+            stopSelf()
+            return
+        }
         stopping = false
         unsentBytes = 0L
-        if (session.token != FreeQuota.FREE_TOKEN) Usage.load(this, session.token)
+        confirmedTotal = 0L
+        sessionId = java.util.UUID.randomUUID().toString()
+        VpnState.unreported = 0L
         VpnState.sessionBytes = 0L
         VpnState.downBps = 0L
         VpnState.upBps = 0L
@@ -192,10 +202,8 @@ class NexaVpnService : VpnService() {
                 updateNotification("Démarrage du tunnel sécurisé...")
                 val t: Engine = when (session.type) {
                     "ssh" -> SshTunnel(TunnelConfig.from(session))
-                    "vmess", "vless", "trojan", "vitora" -> XrayEngine(this, session)
-                    "udp" -> UdpCustomEngine(session)
-                    "dnst", "slowdns" -> DnstEngine(session)
-                    else -> SshTunnel(TunnelConfig.from(session))
+                    "vmess", "vless", "trojan" -> XrayEngine(this, session)
+                    else -> throw IllegalStateException("Protocole non disponible : ${session.type}")
                 }
                 t.connect()
                 tunnel = t
@@ -400,7 +408,7 @@ class NexaVpnService : VpnService() {
                 VpnState.sessionBytes = total
             }
 
-            token?.let { if (it != FreeQuota.FREE_TOKEN) VpnState.unreported = unsentBytes + Usage.pending(this, it) }
+            token?.let { if (it != FreeQuota.FREE_TOKEN) VpnState.unreported = (VpnState.sessionBytes - confirmedTotal).coerceAtLeast(0L) }
             val now = System.currentTimeMillis()
             if (unsentBytes > 0 && now - lastReport >= REPORT_EVERY_MS) {
                 lastReport = now
@@ -410,13 +418,15 @@ class NexaVpnService : VpnService() {
         }
     }
 
-    /** Envoie la consommation non envoyée. Retourne true si la session continue, false si bloquée. */
-    private fun sendUsage(): Boolean {
+    /**
+     * Envoie à report_usage le TOTAL d'octets de cette session (session_id unique).
+     * Retourne true si la session continue, false si elle doit s'arrêter.
+     */
+    private fun sendUsage(totalArg: Long = -1L): Boolean {
         val tk = token ?: return false
-        val bytes = unsentBytes
-        val pend = if (tk == FreeQuota.FREE_TOKEN) 0L else Usage.pending(this, tk)
-        if (bytes + pend <= 0) return true
         if (tk == FreeQuota.FREE_TOKEN) {
+            val bytes = unsentBytes
+            if (bytes <= 0) return true
             unsentBytes -= bytes
             val total = FreeQuota.add(this, freeServerId, bytes)
             if (freeLimit > 0 && total >= freeLimit) {
@@ -425,28 +435,29 @@ class NexaVpnService : VpnService() {
             }
             return true
         }
+        val sid = sessionId
+        val total = if (totalArg >= 0) totalArg else VpnState.sessionBytes
+        if (sid.isEmpty() || total <= confirmedTotal) return true
+        Usage.savePending(this, tk, sid, total)
         return try {
-            val r = runBlocking { Api.reportUsage(tk, Device.boundId(this@NexaVpnService, tk), bytes + pend) }
+            val r = runBlocking { Api.reportUsage(tk, Device.id(this@NexaVpnService), sid, total) }
+            Usage.confirmed(this, tk, sid, total)
             if (r.optBoolean("ok", false)) {
-                unsentBytes -= bytes
-                Usage.subPending(this, tk, pend)
-                Usage.setServerUsed(this, tk, r.optLong("data_used_bytes", -1L))
-                VpnState.unreported = unsentBytes + Usage.pending(this, tk)
-                if (r.optBoolean("blocked", false)) {
-                    stopVpn("Quota de données épuisé.")
+                confirmedTotal = maxOf(confirmedTotal, total)
+                unsentBytes = 0L
+                if (!r.isNull("quota_restant_go")) VpnState.quotaGo = r.optDouble("quota_restant_go")
+                VpnState.unreported = (VpnState.sessionBytes - confirmedTotal).coerceAtLeast(0L)
+                if (r.optBoolean("quota_epuise", false)) {
+                    stopVpn(AppErrors.text("quota_epuise"))
                     return false
                 }
                 true
             } else {
-                val err = r.optString("error", "")
-                if (err.isNotEmpty()) {
-                    stopVpn("Session expirée : $err")
-                    return false
-                }
-                true
+                stopVpn(AppErrors.text(r.optString("error", "code_introuvable")))
+                false
             }
         } catch (_: Exception) {
-            // Tolérance aux micro-coupures réseau : on ne déconnecte pas l'utilisateur
+            // Micro-coupure réseau : on garde le total sur le téléphone et on continue.
             true
         }
     }
@@ -482,9 +493,11 @@ class NexaVpnService : VpnService() {
         val tk0 = token
         if (tk0 != null && tk0 != FreeQuota.FREE_TOKEN) {
             // Sauvegarde sur le téléphone avant tout envoi : rien n'est perdu même sans réseau.
-            if (unsentBytes > 0) { Usage.addPending(this, tk0, unsentBytes); unsentBytes = 0L }
-            VpnState.unreported = Usage.pending(this, tk0)
-            Thread { sendUsage() }.start()
+            val finalTotal = VpnState.sessionBytes
+            if (sessionId.isNotEmpty() && finalTotal > confirmedTotal) {
+                Usage.savePending(this, tk0, sessionId, finalTotal)
+                Thread { sendUsage(finalTotal) }.start()
+            }
         } else if (unsentBytes > 0) {
             Thread { sendUsage() }.start()
         }

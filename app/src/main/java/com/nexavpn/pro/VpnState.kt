@@ -27,6 +27,9 @@ object VpnState {
     var serverUsed by mutableLongStateOf(-1L)
     var unreported by mutableLongStateOf(0L)
 
+    /** Quota restant (Go) renvoyé par la base, null = illimité ou inconnu. */
+    var quotaGo by mutableStateOf<Double?>(null)
+
     /** Débits instantanés en bits par seconde. */
     var downBps by mutableLongStateOf(0L)
     var upBps by mutableLongStateOf(0L)

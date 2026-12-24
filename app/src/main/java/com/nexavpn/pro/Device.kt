@@ -5,32 +5,28 @@ import android.provider.Settings
 import java.security.MessageDigest
 
 object Device {
+    private val RE = Regex("^CAMER-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("camer_device", Context.MODE_PRIVATE)
+
     /**
-     * Identifiant de l'appareil : 16 caractères au total, préfixe NEXA compris
-     * (ex. NEXA9F3A1C7B2E40). Stable pour un même téléphone.
+     * Identifiant stable de l'appareil au format CAMER-XXXX-XXXX-XXXX (hexadécimal majuscule).
+     * Calculé une fois à partir de l'empreinte du téléphone, puis conservé dans l'application.
      */
     fun id(ctx: Context): String {
+        val p = prefs(ctx)
+        val saved = p.getString("id", null)
+        if (saved != null && RE.matches(saved)) return saved
         val a = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
-        val seed = if (a.length >= 8) a else "nexa-device-seed"
+        val seed = if (a.length >= 8) a else java.util.UUID.randomUUID().toString()
         val h = MessageDigest.getInstance("SHA-256")
-            .digest(("nexa:" + seed).toByteArray(Charsets.UTF_8))
+            .digest(("camer:" + seed).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02X".format(it) }
-        return "NEXA" + h.substring(0, 12)
+        val id = "CAMER-" + h.substring(0, 4) + "-" + h.substring(4, 8) + "-" + h.substring(8, 12)
+        p.edit().putString("id", id).apply()
+        return id
     }
 
-    /** Ancien format (v0.8.x) : NEXA-XXXX-XXXX-XXXX, même empreinte matérielle. */
-    fun legacyId(ctx: Context): String {
-        val h = id(ctx).substring(4)
-        return "NEXA-" + h.substring(0, 4) + "-" + h.substring(4, 8) + "-" + h.substring(8, 12)
-    }
-
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("nexa_device", Context.MODE_PRIVATE)
-
-    /** Identifiant réellement lié à ce token côté serveur (ancien ou nouveau format). */
-    fun boundId(ctx: Context, token: String): String =
-        prefs(ctx).getString("bound:" + token.trim().uppercase(), null) ?: id(ctx)
-
-    fun rememberBound(ctx: Context, token: String, deviceId: String) {
-        prefs(ctx).edit().putString("bound:" + token.trim().uppercase(), deviceId).apply()
-    }
+    /** Compatibilité : un seul identifiant désormais. */
+    fun boundId(ctx: Context, token: String): String = id(ctx)
 }

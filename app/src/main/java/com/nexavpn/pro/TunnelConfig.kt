@@ -20,7 +20,10 @@ data class TunnelConfig(
         fun from(s: Session): TunnelConfig {
             val c = s.config
             val k = s.credentials
-            val proxy = str(c, "proxy").trim()
+            var proxy = str(c, "proxy").trim()
+            if (proxy.isEmpty() && str(c, "proxy_host").isNotBlank()) {
+                proxy = str(c, "proxy_host").trim() + ":" + (if (c.has("proxy_port")) c.get("proxy_port").toString() else "8080")
+            }
             var ph = ""
             var pp = 0
             if (proxy.isNotEmpty()) {
