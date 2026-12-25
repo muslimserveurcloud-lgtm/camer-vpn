@@ -358,11 +358,12 @@ fun CamerHome(vm: AppViewModel, s: Session, onMenu: () -> Unit, onPremium: () ->
     val prefs = remember { Prefs(ctx) }
     val haptic = LocalHapticFeedback.current
     val days = s.daysLeft()
-    val remaining = Usage.remainingGo(s)
+    val lim = s.limitBytes
+    val used = Usage.shown(s)
     val expired = days != null && days <= 0
-    val limitReached = remaining != null && remaining <= 0.0
-    val supported = s.type in setOf("ssh", "vmess", "vless", "trojan")
-    val canConnect = supported && !expired && !limitReached && vm.blockReason == null && !VpnState.connecting && !vm.checking
+    val limitReached = lim != null && used >= lim
+    val supported = s.type in setOf("ssh", "vmess", "vless", "trojan", "udp", "dnst", "slowdns")
+    val canConnect = supported && !expired && !limitReached && !VpnState.connecting
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) startVpn(ctx)
@@ -371,14 +372,10 @@ fun CamerHome(vm: AppViewModel, s: Session, onMenu: () -> Unit, onPremium: () ->
     LaunchedEffect(VpnState.connecting, VpnState.connected) { tapped = false }
     LaunchedEffect(tapped) { if (tapped) { delay(4000); tapped = false } }
 
-    // Le code est revalidé auprès de la base avant chaque connexion.
     fun connect() {
-        vm.connectChecked {
-            val prepare = VpnService.prepare(ctx)
-            if (prepare != null) launcher.launch(prepare) else startVpn(ctx)
-        }
+        val prepare = VpnService.prepare(ctx)
+        if (prepare != null) launcher.launch(prepare) else startVpn(ctx)
     }
-    LaunchedEffect(vm.notice) { if (vm.notice != null) tapped = false }
 
     // Connexion automatique (réglage), une seule fois à l'ouverture.
     LaunchedEffect(Unit) {
@@ -386,7 +383,7 @@ fun CamerHome(vm: AppViewModel, s: Session, onMenu: () -> Unit, onPremium: () ->
             AutoConnectOnce.done = true
             if (prefs.autoConnect && canConnect && !VpnState.connected && VpnService.prepare(ctx) == null) {
                 tapped = true
-                vm.connectChecked { startVpn(ctx) }
+                startVpn(ctx)
             }
         }
     }
@@ -483,25 +480,23 @@ fun CamerHome(vm: AppViewModel, s: Session, onMenu: () -> Unit, onPremium: () ->
             // Consommation
             NeonCard {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Données restantes", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("Données", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text(
-                        if (remaining == null) "Illimité" else String.format(java.util.Locale.FRANCE, "%.2f Go", remaining),
-                        color = if (limitReached) Bad else TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+                        fmtBytes(used) + " / " + (if (lim == null) "Illimité" else fmtBytes(lim)),
+                        color = TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Validité", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text(
-                        if (days == null) "Illimitée" else if (days <= 0) "Expiré" else "$days jour(s) · ${s.expiryDate()}",
+                        if (days == null) "Illimitée" else if (days <= 0) "Expiré" else "$days jour(s)",
                         color = if (expired) Bad else TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
             }
-            vm.notice?.let { Spacer(Modifier.height(10.dp)); CWarn(it, Warn) }
-            vm.blockReason?.let { Spacer(Modifier.height(10.dp)); CWarn(it, Bad) }
             if (expired) { Spacer(Modifier.height(10.dp)); CWarn("Ton accès est expiré. Contacte ton revendeur pour renouveler.", Bad) }
             else if (limitReached) { Spacer(Modifier.height(10.dp)); CWarn("Quota de données atteint. Contacte ton revendeur.", Bad) }
-            else if (!supported) { Spacer(Modifier.height(10.dp)); CWarn(if (s.type == "udp" || s.type == "slowdns" || s.type == "dnst") "UDP Custom et Slow DNS ne sont pas encore disponibles dans cette version." else "Protocole \"${s.type}\" non supporté sur cet appareil.", Warn) }
+            else if (!supported) { Spacer(Modifier.height(10.dp)); CWarn("Protocole \"${s.type}\" non supporté sur cet appareil.", Warn) }
             Spacer(Modifier.height(16.dp))
         }
     }

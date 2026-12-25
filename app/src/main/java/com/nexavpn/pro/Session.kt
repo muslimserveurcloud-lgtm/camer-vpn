@@ -104,12 +104,7 @@ data class Session(val token: String, val raw: JSONObject, var selectedServerInd
         get() = if (raw.isNull("data_limit_bytes") || raw.optLong("data_limit_bytes", 0L) <= 0L) null
         else raw.getLong("data_limit_bytes")
     val usedBytes: Long get() = raw.optLong("data_used_bytes", 0L)
-    val expiresAt: String get() = if (raw.isNull("expires_at")) "" else raw.optString("expires_at", "")
-    /** Quota restant en Go (null = illimité). */
-    val quotaRemainingGo: Double? get() = if (raw.isNull("quota_restant_go")) null else raw.optDouble("quota_restant_go")
-    val maxDevices: Int get() = raw.optInt("max_appareils", 1)
-    /** Date d'expiration lisible (jj/mm/aaaa). */
-    fun expiryDate(): String = if (expiresAt.length >= 10) expiresAt.substring(8, 10) + "/" + expiresAt.substring(5, 7) + "/" + expiresAt.substring(0, 4) else "—"
+    val expiresAt: String get() = raw.optString("expires_at", "")
 
     /** Jours restants avant expiration */
     fun daysLeft(): Long? = try {

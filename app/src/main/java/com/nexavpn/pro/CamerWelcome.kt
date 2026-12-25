@@ -137,7 +137,6 @@ fun CamerSplash(onFinished: () -> Unit) {
 @Composable
 fun CamerWelcome(vm: AppViewModel, onTrial: () -> Unit) {
     var token by remember { mutableStateOf("") }
-    var showFree by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importUri(uri)
@@ -183,7 +182,7 @@ fun CamerWelcome(vm: AppViewModel, onTrial: () -> Unit) {
                         .border(1.5.dp, if (token.isBlank()) CCardLine else CBlue, RoundedCornerShape(14.dp))
                         .padding(horizontal = 16.dp, vertical = 16.dp)
                 ) {
-                    if (token.isEmpty()) Text("TON CODE", color = Dim, fontSize = 17.sp, fontFamily = FontFamily.Monospace)
+                    if (token.isEmpty()) Text("NEXA-XXXX-XXXX-XXXX", color = Dim, fontSize = 17.sp, fontFamily = FontFamily.Monospace)
                     BasicTextField(
                         value = token,
                         onValueChange = { token = it.uppercase() },
@@ -242,7 +241,7 @@ fun CamerWelcome(vm: AppViewModel, onTrial: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                WelcomeTile(Icons.Rounded.CardGiftcard, "Serveurs gratuits", Modifier.weight(1f)) { showFree = !showFree; if (showFree) vm.loadFreeServers() }
+                WelcomeTile(Icons.Rounded.CardGiftcard, "Essai gratuit", Modifier.weight(1f), onTrial)
                 WelcomeTile(Icons.Rounded.Payments, "J'ai payé", Modifier.weight(1f)) { open(Config.PORTAL_URL) }
             }
             Spacer(Modifier.height(12.dp))
@@ -250,35 +249,6 @@ fun CamerWelcome(vm: AppViewModel, onTrial: () -> Unit) {
                 WelcomeTile(Icons.Rounded.FileOpen, "Importer un fichier", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
                 WelcomeTile(Icons.Rounded.HeadsetMic, "Nous contacter", Modifier.weight(1f)) {
                     open("https://chat.whatsapp.com/LgJPzCEhkI9Fby1vEIr42S?s=cl&p=a&mlu=4&ilr=4&iam=2")
-                }
-            }
-            if (showFree) {
-                Spacer(Modifier.height(12.dp))
-                NeonCard {
-                    Text("Serveurs gratuits", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-                    Text(
-                        "Pour t'y connecter, saisis le code de test fourni par ton revendeur.",
-                        color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
-                    )
-                    if (vm.freeLoading) {
-                        CircularProgressIndicator(color = CBlueLight, strokeWidth = 2.dp, modifier = Modifier.size(22.dp).padding(bottom = 8.dp))
-                    }
-                    vm.freeMessage?.let { Text(it, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp)) }
-                    vm.freeServers.forEach { sv ->
-                        val pays = if (sv.isNull("pays")) "" else sv.optString("pays")
-                        val nom = if (sv.isNull("nom")) "Serveur" else sv.optString("nom")
-                        val op = if (sv.isNull("operateur")) "" else sv.optString("operateur")
-                        val ty = if (sv.isNull("type")) "" else sv.optString("type").uppercase()
-                        val flag = if (sv.isNull("drapeau")) "" else sv.optString("drapeau")
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                            if (flag.isNotBlank() && flag.length <= 8) Text(flag, fontSize = 26.sp) else FlagBox(pays, 34)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(nom, color = TextC, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(listOf(pays, op, ty).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
-                            }
-                        }
-                    }
                 }
             }
             Text(

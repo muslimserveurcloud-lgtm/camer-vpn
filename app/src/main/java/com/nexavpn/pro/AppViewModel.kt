@@ -11,41 +11,29 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
 
-    /** Identifiant stable de l'appareil : CAMER-XXXX-XXXX-XXXX. */
+    /** Identifiant de l'appareil (16 caractères, NEXA compris), visible dès la page d'activation. */
     val deviceId: String = Device.id(app)
 
     var session by mutableStateOf(store.load())
         private set
     var busy by mutableStateOf(false)
         private set
-    /** Message sur l'écran d'activation. */
     var message by mutableStateOf<String?>(null)
-        private set
-    /** Blocage durable (quota épuisé, serveur indisponible) : empêche la connexion. */
-    var blockReason by mutableStateOf<String?>(null)
-        private set
-    /** Message ponctuel sur l'écran d'accueil (vérification avant connexion). */
-    var notice by mutableStateOf<String?>(null)
-        private set
-    var checking by mutableStateOf(false)
         private set
 
     private var fromImport = false
 
-    /** Serveurs gratuits (get_free_servers) : affichage seulement, aucun identifiant. */
-    var freeServers by mutableStateOf<List<JSONObject>>(emptyList())
+    /** Serveurs gratuits disponibles sans token. */
+    var freeServers by mutableStateOf<List<org.json.JSONObject>>(emptyList())
         private set
     var freeLoading by mutableStateOf(false)
         private set
-    var freeMessage by mutableStateOf<String?>(null)
-        private set
 
-    // ---------- Ancien essai gratuit (non utilisé avec la base CAMER) ----------
+    // ---------- Essai gratuit (sans email ni mot de passe) ----------
     private val trials = TrialStore(app)
     var trial by mutableStateOf(trials.load())
         private set
@@ -62,82 +50,121 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var noMobileData by mutableStateOf(false)
 
     init {
-        // Revalidation du code à chaque lancement de l'application.
+        if (trial != null) checkTrial()
+        // Recharge la config du serveur depuis le panel à chaque ouverture :
+        // une modification faite par l'admin s'applique sans ressaisir le token.
         session?.let {
             if (it.token != FreeQuota.FREE_TOKEN) {
-                VpnState.quotaGo = it.quotaRemainingGo
+                Usage.load(getApplication(), it.token)
                 flushUsage(it.token)
                 activate(it.token, silent = true)
             }
         }
-        loadFreeServers()
     }
 
-    fun loadFreeServers() {
-        viewModelScope.launch {
-            freeLoading = true
-            try {
-                val a = Api.freeServers()
-                freeServers = (0 until a.length()).mapNotNull { a.optJSONObject(it) }
-                freeMessage = if (freeServers.isEmpty()) "Aucun serveur gratuit pour le moment." else null
-            } catch (e: Exception) {
-                freeServers = emptyList()
-                freeMessage = "Liste des serveurs gratuits indisponible pour le moment."
-            }
-            freeLoading = false
-        }
-    }
-
-    /** Renvoie les totaux de session pas encore confirmés par la base. */
+    /** Envoie au panel la consommation restée sur le téléphone (coupure réseau, app fermée...). */
     private fun flushUsage(token: String) {
         val app = getApplication<Application>()
-        if (VpnState.connected || VpnState.connecting) return
-        val pend = Usage.pendingSessions(app, token)
-        if (pend.isEmpty()) return
+        val pend = Usage.pending(app, token)
+        if (pend <= 0 || VpnState.connected || VpnState.connecting) return
         viewModelScope.launch {
-            for ((sid, total) in pend) {
-                try {
-                    val r = withContext(Dispatchers.IO) { Api.reportUsage(token, deviceId, sid, total) }
-                    // ok=true : compté. ok=false : la base refuse de compter (code désactivé...), inutile de renvoyer.
-                    Usage.confirmed(app, token, sid, total)
-                    if (r.optBoolean("ok", false) && r.has("quota_restant_go") && !r.isNull("quota_restant_go")) {
-                        VpnState.quotaGo = r.optDouble("quota_restant_go")
-                    }
-                } catch (_: Exception) {
-                    return@launch // pas de réseau : on réessaiera au prochain lancement
+            try {
+                val r = withContext(Dispatchers.IO) { Api.reportUsage(token, Device.boundId(app, token), pend) }
+                if (r.optBoolean("ok", false)) {
+                    Usage.subPending(app, token, pend)
+                    Usage.setServerUsed(app, token, r.optLong("data_used_bytes", -1L))
+                    VpnState.unreported = Usage.pending(app, token)
                 }
-            }
+            } catch (_: Exception) {}
         }
     }
 
     fun registerTrial(code: String, first: String, last: String, country: String?) {
-        trialMessage = "L'essai gratuit se fait avec un code de test fourni par ton revendeur."
+        val c = code.trim().uppercase(); val f = first.trim(); val l = last.trim()
+        trialMessage = when {
+            !TrialApi.CODE_RE.matches(c) -> "Token d'essai invalide. Format : TEST-NVPN-XXXX-XXXX-XXXX."
+            f.isEmpty() || l.isEmpty() -> "Saisis ton nom et ton prénom."
+            country == null -> "Sélectionne ton pays."
+            else -> null
+        }
+        if (trialMessage != null) return
+        viewModelScope.launch {
+            trialBusy = true
+            try {
+                val t = Trial(c, f, l, country!!)
+                val r = TrialApi.register(t, deviceId)
+                if (r.optBoolean("ok", false)) {
+                    trials.save(t); trial = t
+                    trialStatus = r.optString("status", "pending")
+                    justRegistered = true
+                    checkTrial()
+                } else {
+                    trialMessage = TrialApi.errorText(r.optString("code"))
+                }
+            } catch (e: Exception) {
+                trialMessage = "Connexion impossible. Vérifie ton réseau."
+            }
+            trialBusy = false
+        }
     }
 
-    fun checkTrial() {}
+    fun checkTrial() {
+        val t = trial ?: return
+        viewModelScope.launch {
+            trialBusy = true
+            try {
+                val r = TrialApi.status(t.code, deviceId)
+                if (r.optBoolean("ok", false)) {
+                    trialStatus = r.optString("status", "pending")
+                    trialMessage = null
+                    if (r.optBoolean("can_access_free", false)) {
+                        val arr = r.optJSONArray("servers") ?: org.json.JSONArray()
+                        freeServers = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                        if (freeServers.isEmpty()) trialMessage = "Compte validé, mais aucun serveur gratuit n'est disponible pour le moment."
+                    } else {
+                        freeServers = emptyList()
+                        if (trialStatus == "approved") trialMessage = "Ton essai est terminé (expiré ou quota atteint)."
+                    }
+                } else {
+                    trialMessage = TrialApi.errorText(r.optString("code"))
+                }
+            } catch (e: Exception) {
+                trialMessage = "Connexion impossible. Vérifie ton réseau."
+            }
+            trialBusy = false
+        }
+    }
 
     fun clearTrial() {
         trials.clear(); trial = null; trialStatus = null; trialMessage = null
-        justRegistered = false
+        justRegistered = false; freeServers = emptyList()
     }
 
     fun dismissWelcome() { justRegistered = false }
 
-    /** Serveurs gratuits : pas de connexion sans code (aucun identifiant n'est public). */
-    fun useFreeServer(server: JSONObject) {
-        message = "Pour utiliser ce serveur, saisis un code de test fourni par ton revendeur."
+    /** Utilise un serveur gratuit : crée une session locale sans token. */
+    fun useFreeServer(server: org.json.JSONObject) {
+        val raw = org.json.JSONObject()
+            .put("free", true)
+            .put("servers", org.json.JSONArray().put(server))
+            .put("daily_limit_bytes", server.optLong("daily_limit_bytes", 0L))
+        val s = Session(FreeQuota.FREE_TOKEN, raw)
+        store.save(s)
+        session = s
+        message = null
     }
 
     fun submit(token: String) {
         val t = token.trim()
         if (t.isEmpty()) {
-            message = "Saisis ton code d'accès."
+            message = "Saisis ton token d'activation."
             return
         }
         if (!vpnAllowed()) return
         activate(t)
     }
 
+    /** Choisit le serveur utilisé à la prochaine connexion. */
     fun selectServer(i: Int) {
         val s = session ?: return
         if (i < 0 || i >= s.servers.length()) return
@@ -146,40 +173,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
-        session?.let { if (it.token != FreeQuota.FREE_TOKEN) activate(it.token, silent = true) }
+        session?.let { if (it.token != FreeQuota.FREE_TOKEN) activate(it.token) }
     }
 
     fun logout() {
         store.clear()
         session = null
         message = null
-        blockReason = null
-        notice = null
-        VpnState.quotaGo = null
     }
 
-    /**
-     * Revalide le code juste avant la connexion, puis appelle [onOk] si tout est bon.
-     * Sans réseau : la dernière validation réussie est acceptée si elle a moins de 12 h.
-     */
-    fun connectChecked(onOk: () -> Unit) {
-        val s = session ?: return
-        if (checking) return
-        notice = null
-        activate(s.token, silent = true, onOk = {
-            val cur = session ?: return@activate
-            when {
-                cur.type == "udp" || cur.type == "slowdns" || cur.type == "dnst" ->
-                    notice = "UDP Custom et Slow DNS ne sont pas encore disponibles dans cette version."
-                cur.type == "ssh" && cur.credentials.optString("username").isEmpty() ->
-                    notice = "Identifiants SSH absents pour ce serveur. Contacte ton revendeur."
-                cur.host.isEmpty() || cur.host == "127.0.0.1" ->
-                    notice = "Adresse du serveur manquante. Contacte ton revendeur."
-                else -> onOk()
-            }
-        })
-    }
-
+    /** Importe une configuration .nexa (texte déjà lu). */
     fun importText(raw: String?) {
         val cfg = NexaFile.parse(raw)
         if (cfg == null) {
@@ -199,6 +202,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         activate(cfg.token)
     }
 
+    /** Importe un fichier partagé ou choisi dans le sélecteur. */
     fun importUri(uri: Uri) {
         viewModelScope.launch {
             val txt = withContext(Dispatchers.IO) { NexaFile.readUri(getApplication(), uri) }
@@ -209,7 +213,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Consigne de l'administrateur : activer avec une connexion normale, sauf sans données mobiles. */
     private fun vpnAllowed(): Boolean {
         if (!noMobileData && NetCheck.vpnActive(getApplication())) {
-            message = "Coupe ton VPN et utilise une connexion normale pour activer ton code (consigne de l'administrateur). " +
+            message = "Coupe ton VPN et utilise une connexion normale pour activer ton token (consigne de l'administrateur). " +
                 "Si tu n'as pas de données mobiles, coche « Je n'ai pas de données mobiles »."
             return false
         }
@@ -220,56 +224,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Toast.makeText(getApplication<Application>(), msg, Toast.LENGTH_LONG).show()
     }
 
-    private fun activate(token: String, silent: Boolean = false, onOk: (() -> Unit)? = null) {
+    private fun activate(token: String, silent: Boolean = false) {
         viewModelScope.launch {
             if (!silent) busy = true
-            if (onOk != null) checking = true
-            if (!silent) message = null
-            when (val r = Api.validate(token, deviceId)) {
+            message = null
+            val app = getApplication<Application>()
+            var usedId = deviceId
+            var res = Api.activate(token, deviceId)
+            // Token lié avant la v0.9.0 avec l'ancien format d'identifiant du même téléphone.
+            if (res is Act.Fail && (res.status == "device_limit" || res.status.contains("appareil", ignoreCase = true))) {
+                val legacy = Device.legacyId(app)
+                val retry = Api.activate(token, legacy)
+                if (retry is Act.Ok) { res = retry; usedId = legacy }
+            }
+            if (res is Act.Ok) Device.rememberBound(app, token, usedId)
+            when (val r = res) {
                 is Act.Ok -> {
+                    Usage.load(app, token)
+                    Usage.setServerUsed(app, token, r.session.usedBytes)
                     val n = r.session.servers.length()
                     val sel = store.selection()
                     val ns = if (sel in 0 until n) r.session.copy(selectedServerIndex = sel) else r.session
                     store.save(ns)
                     session = ns
-                    blockReason = null
-                    message = null
-                    VpnState.quotaGo = ns.quotaRemainingGo
-                    if (fromImport) toast("Code activé : ${ns.serverName}")
-                    onOk?.invoke()
+                    if (fromImport) toast("Configuration importée : ${r.session.serverName}")
                 }
                 is Act.Fail -> {
-                    val txt = AppErrors.text(r.status)
-                    if (r.status in AppErrors.HARD) {
-                        logout()
-                        message = txt
-                    } else if (session != null) {
-                        blockReason = txt
-                        if (onOk != null) notice = txt
-                    } else {
-                        message = txt
-                    }
-                    if (fromImport) toast(txt)
+                    if (r.status in setOf("invalid", "revoked", "expired")) logout()
+                    message = errorText(r.status)
+                    if (fromImport) toast(errorText(r.status))
                 }
                 is Act.NetErr -> {
-                    val cur = session
-                    val last = cur?.raw?.optLong("validated_at", 0L) ?: 0L
-                    if (onOk != null) {
-                        if (cur != null && blockReason == null &&
-                            System.currentTimeMillis() - last < Config.OFFLINE_GRACE_MS) {
-                            onOk()
-                        } else {
-                            notice = "Impossible de vérifier ton code : pas d'accès Internet. Active tes données mobiles et réessaie."
-                        }
-                    } else if (!silent) {
-                        message = "Connexion impossible. Vérifie ton réseau."
-                    }
+                    if (!silent) message = "Connexion impossible. Vérifie ton réseau."
                     if (fromImport) toast("Connexion impossible. Vérifie ton réseau.")
                 }
             }
             fromImport = false
             busy = false
-            checking = false
         }
+    }
+
+    private fun errorText(status: String): String = when (status) {
+        "invalid" -> "Token invalide."
+        "revoked" -> "Ce token a été révoqué."
+        "expired" -> "Ce token a expiré."
+        "data_limit" -> "La limite de données de ce token est atteinte."
+        "device_limit" -> "Ce token est déjà utilisé sur le nombre maximum d'appareils."
+        "device_mismatch" -> "Cette configuration est réservée à un autre appareil."
+        "server_unavailable" -> "Serveur indisponible. Contacte ton revendeur."
+        else -> if (status.contains(' ')) status else "Erreur inconnue ($status)."
     }
 }
