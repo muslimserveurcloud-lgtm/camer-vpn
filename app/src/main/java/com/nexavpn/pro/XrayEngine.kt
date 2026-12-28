@@ -153,7 +153,15 @@ class XrayEngine(private val ctx: Context, private val s: Session) : Engine {
         val stream = JSONObject().put("network", network).put("security", security)
 
         if (security == "tls") {
-            val tls = JSONObject().put("serverName", sni).put("allowInsecure", c.optBoolean("allowInsecure", true))
+            // Xray récent refuse "allowInsecure" (erreur fatale depuis juin 2026) : ne jamais l'écrire.
+            // SNI différent du domaine du certificat → verifyPeerCertByName = vrai domaine.
+            // Certificat auto-signé → pinnedPeerCertSha256 (empreinte SHA-256 du certificat).
+            val tls = JSONObject().put("serverName", sni)
+            val verifyName = str(c, "verify_name", str(c, "verifyPeerCertByName")).trim()
+            if (verifyName.isNotEmpty()) tls.put("verifyPeerCertByName", verifyName)
+            val pinned = str(c, "pinned_sha256", str(c, "pinnedPeerCertSha256", str(c, "pcs")))
+                .replace(":", "").replace(" ", "").trim()
+            if (pinned.isNotEmpty()) tls.put("pinnedPeerCertSha256", pinned)
             val alpn = csv(str(c, "alpn"))
             if (alpn.length() > 0) tls.put("alpn", alpn)
             val fp = str(c, "fp")
