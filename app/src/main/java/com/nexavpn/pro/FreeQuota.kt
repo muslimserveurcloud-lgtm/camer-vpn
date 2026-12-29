@@ -9,6 +9,10 @@ import java.util.TimeZone
 /** Quota journalier local pour les serveurs gratuits (remis à zéro chaque jour UTC). */
 object FreeQuota {
     const val FREE_TOKEN = "FREE"
+    /** Serveurs importés par lien ou abonnement : pas de token, rien n'est envoyé au panel. */
+    const val LOCAL_TOKEN = "LOCAL"
+
+    fun isOffline(token: String?): Boolean = token == FREE_TOKEN || token == LOCAL_TOKEN
 
     private fun key(serverId: String): String {
         val f = SimpleDateFormat("yyyyMMdd", Locale.US)

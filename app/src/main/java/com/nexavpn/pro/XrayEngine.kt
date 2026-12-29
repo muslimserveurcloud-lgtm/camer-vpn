@@ -1,7 +1,6 @@
 package com.nexavpn.pro
 
 import android.content.Context
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -10,7 +9,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
- * VMess / VLESS / Trojan via le noyau Xray (binaire embarqué sous le nom libxray.so).
+ * VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP, Hysteria2 et WireGuard via le noyau Xray (binaire embarqué sous le nom libxray.so).
  * Xray expose un SOCKS5 sur 127.0.0.1:1080, comme le moteur SSH.
  */
 class XrayEngine(private val ctx: Context, private val s: Session) : Engine {
@@ -75,160 +74,20 @@ class XrayEngine(private val ctx: Context, private val s: Session) : Engine {
 
     // ------------------------------------------------------------------ génération de la config Xray
 
-    private fun str(o: JSONObject, k: String, def: String = ""): String =
-        if (o.isNull(k)) def else o.getString(k).ifEmpty { def }
-
     private fun resolve(host: String): String = try {
         InetAddress.getByName(host).hostAddress ?: host
     } catch (_: Exception) {
         host
     }
 
-    private fun csv(v: String): JSONArray {
-        val a = JSONArray()
-        v.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { a.put(it) }
-        return a
-    }
-
+    /** Config Xray-core 26.12.22 : format plat, sans allowInsecure (voir XrayConfig). */
     private fun buildConfig(): JSONObject {
-        val c = s.config
-        val k = s.credentials
-        val host = s.host
-        // On résout l'adresse du serveur ici (l'app est exclue du VPN) pour que Xray n'ait pas à le faire.
-        val address = resolve(host)
-
-        val out = JSONObject().put("tag", "proxy").put("protocol", s.type)
-        when (s.type) {
-            "vmess" -> out.put(
-                "settings",
-                JSONObject().put(
-                    "vnext",
-                    JSONArray().put(
-                        JSONObject().put("address", address).put("port", s.port).put(
-                            "users",
-                            JSONArray().put(
-                                JSONObject()
-                                    .put("id", str(k, "uuid"))
-                                    .put("alterId", c.optInt("alterId", 0))
-                                    .put("security", str(c, "cipher", "auto"))
-                            )
-                        )
-                    )
-                )
-            )
-            "vless" -> {
-                val user = JSONObject().put("id", str(k, "uuid")).put("encryption", "none")
-                val flow = str(c, "flow")
-                if (flow.isNotEmpty()) user.put("flow", flow)
-                out.put(
-                    "settings",
-                    JSONObject().put(
-                        "vnext",
-                        JSONArray().put(
-                            JSONObject().put("address", address).put("port", s.port)
-                                .put("users", JSONArray().put(user))
-                        )
-                    )
-                )
-            }
-            "trojan" -> out.put(
-                "settings",
-                JSONObject().put(
-                    "servers",
-                    JSONArray().put(
-                        JSONObject().put("address", address).put("port", s.port)
-                            .put("password", str(k, "password"))
-                    )
-                )
-            )
-            else -> throw IOException("Type non pris en charge : ${s.type}")
-        }
-
-        val network = str(c, "network", if (s.network.isNotEmpty()) s.network else "tcp")
-        val security = str(c, "security", if (c.optBoolean("tls", true) || s.type == "trojan") "tls" else "none")
-        val sni = str(c, "sni", str(c, "host", host))
-        val hostHeader = str(c, "host", sni)
-        val path = str(c, "path", "/")
-
-        val stream = JSONObject().put("network", network).put("security", security)
-
-        if (security == "tls") {
-            // Xray récent refuse "allowInsecure" (erreur fatale depuis juin 2026) : ne jamais l'écrire.
-            // SNI différent du domaine du certificat → verifyPeerCertByName = vrai domaine.
-            // Certificat auto-signé → pinnedPeerCertSha256 (empreinte SHA-256 du certificat).
-            val tls = JSONObject().put("serverName", sni)
-            val verifyName = str(c, "verify_name", str(c, "verifyPeerCertByName")).trim()
-            if (verifyName.isNotEmpty()) tls.put("verifyPeerCertByName", verifyName)
-            val pinned = str(c, "pinned_sha256", str(c, "pinnedPeerCertSha256", str(c, "pcs")))
-                .replace(":", "").replace(" ", "").trim()
-            if (pinned.isNotEmpty()) tls.put("pinnedPeerCertSha256", pinned)
-            val alpn = csv(str(c, "alpn"))
-            if (alpn.length() > 0) tls.put("alpn", alpn)
-            val fp = str(c, "fp")
-            if (fp.isNotEmpty()) tls.put("fingerprint", fp)
-            stream.put("tlsSettings", tls)
-        } else if (security == "reality") {
-            stream.put(
-                "realitySettings",
-                JSONObject()
-                    .put("serverName", sni)
-                    .put("fingerprint", str(c, "fp", "chrome"))
-                    .put("publicKey", str(c, "pbk"))
-                    .put("shortId", str(c, "sid"))
-                    .put("spiderX", str(c, "spx"))
-            )
-        }
-
-        when (network) {
-            "ws" -> stream.put(
-                "wsSettings",
-                JSONObject().put("path", path).put("headers", JSONObject().put("Host", hostHeader))
-            )
-            "grpc" -> stream.put(
-                "grpcSettings",
-                JSONObject().put("serviceName", str(c, "serviceName", str(c, "path")))
-            )
-            "httpupgrade" -> stream.put(
-                "httpupgradeSettings",
-                JSONObject().put("path", path).put("host", hostHeader)
-            )
-            "h2", "http" -> stream.put(
-                "httpSettings",
-                JSONObject().put("host", csv(hostHeader)).put("path", path)
-            )
-            "tcp" -> if (str(c, "headerType") == "http") {
-                val req = JSONObject()
-                    .put("version", "1.1")
-                    .put("method", "GET")
-                    .put("path", JSONArray().put(path))
-                    .put(
-                        "headers",
-                        JSONObject()
-                            .put("Host", csv(hostHeader))
-                            .put("User-Agent", JSONArray().put("Mozilla/5.0 (Linux; Android 13)"))
-                            .put("Connection", JSONArray().put("keep-alive"))
-                    )
-                stream.put(
-                    "tcpSettings",
-                    JSONObject().put("header", JSONObject().put("type", "http").put("request", req))
-                )
-            }
-        }
-        out.put("streamSettings", stream)
-
-        val inbound = JSONObject()
-            .put("tag", "socks-in")
-            .put("listen", "127.0.0.1")
-            .put("port", socksPort)
-            .put("protocol", "socks")
-            .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("ip", "127.0.0.1"))
-
-        return JSONObject()
-            .put("log", JSONObject().put("loglevel", "warning"))
-            .put("inbounds", JSONArray().put(inbound))
-            .put(
-                "outbounds",
-                JSONArray().put(out).put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
-            )
+        val srv = s.currentServer
+        val server = XrayConfig.fromPanel(
+            s.type, s.host, s.port, s.serverName, s.config, s.credentials,
+            if (srv.isNull("raw_config")) "" else srv.optString("raw_config", "")
+        )
+        // On résout l'adresse ici (l'app est exclue du VPN) ; le SNI garde le nom d'hôte.
+        return XrayConfig.full(server, socksPort, resolve(server.address))
     }
 }

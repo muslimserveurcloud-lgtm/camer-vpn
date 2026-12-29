@@ -173,7 +173,7 @@ class NexaVpnService : VpnService() {
         }
         stopping = false
         unsentBytes = 0L
-        if (session.token != FreeQuota.FREE_TOKEN) Usage.load(this, session.token)
+        if (!FreeQuota.isOffline(session.token)) Usage.load(this, session.token)
         VpnState.sessionBytes = 0L
         VpnState.downBps = 0L
         VpnState.upBps = 0L
@@ -190,11 +190,13 @@ class NexaVpnService : VpnService() {
             try {
                 VpnState.addLog("Démarrage du tunnel sécurisé...")
                 updateNotification("Démarrage du tunnel sécurisé...")
-                val t: Engine = when (session.type) {
-                    "ssh" -> SshTunnel(TunnelConfig.from(session))
-                    "vmess", "vless", "trojan", "vitora" -> XrayEngine(this, session)
-                    "udp" -> UdpCustomEngine(session)
-                    "dnst", "slowdns" -> DnstEngine(session)
+                val t: Engine = when {
+                    session.type == "ssh" -> SshTunnel(TunnelConfig.from(session))
+                    XrayConfig.isXray(session.type) -> XrayEngine(this, session)
+                    session.type in setOf("tuic", "anytls") ->
+                        throw IOException("${session.type.uppercase()} n'est pas dans Xray-core : non supporté par le core actuel.")
+                    session.type == "udp" -> UdpCustomEngine(session)
+                    session.type in setOf("dnst", "slowdns") -> DnstEngine(session)
                     else -> SshTunnel(TunnelConfig.from(session))
                 }
                 t.connect()
@@ -400,7 +402,7 @@ class NexaVpnService : VpnService() {
                 VpnState.sessionBytes = total
             }
 
-            token?.let { if (it != FreeQuota.FREE_TOKEN) VpnState.unreported = unsentBytes + Usage.pending(this, it) }
+            token?.let { if (!FreeQuota.isOffline(it)) VpnState.unreported = unsentBytes + Usage.pending(this, it) }
             val now = System.currentTimeMillis()
             if (unsentBytes > 0 && now - lastReport >= REPORT_EVERY_MS) {
                 lastReport = now
@@ -414,9 +416,9 @@ class NexaVpnService : VpnService() {
     private fun sendUsage(): Boolean {
         val tk = token ?: return false
         val bytes = unsentBytes
-        val pend = if (tk == FreeQuota.FREE_TOKEN) 0L else Usage.pending(this, tk)
+        val pend = if (FreeQuota.isOffline(tk)) 0L else Usage.pending(this, tk)
         if (bytes + pend <= 0) return true
-        if (tk == FreeQuota.FREE_TOKEN) {
+        if (FreeQuota.isOffline(tk)) {
             unsentBytes -= bytes
             val total = FreeQuota.add(this, freeServerId, bytes)
             if (freeLimit > 0 && total >= freeLimit) {
@@ -480,7 +482,7 @@ class NexaVpnService : VpnService() {
         VpnState.addLog("Service arrêté")
 
         val tk0 = token
-        if (tk0 != null && tk0 != FreeQuota.FREE_TOKEN) {
+        if (tk0 != null && !FreeQuota.isOffline(tk0)) {
             // Sauvegarde sur le téléphone avant tout envoi : rien n'est perdu même sans réseau.
             if (unsentBytes > 0) { Usage.addPending(this, tk0, unsentBytes); unsentBytes = 0L }
             VpnState.unreported = Usage.pending(this, tk0)

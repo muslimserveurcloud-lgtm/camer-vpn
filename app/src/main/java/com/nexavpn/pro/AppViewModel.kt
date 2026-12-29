@@ -54,7 +54,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Recharge la config du serveur depuis le panel à chaque ouverture :
         // une modification faite par l'admin s'applique sans ressaisir le token.
         session?.let {
-            if (it.token != FreeQuota.FREE_TOKEN) {
+            if (!FreeQuota.isOffline(it.token)) {
                 Usage.load(getApplication(), it.token)
                 flushUsage(it.token)
                 activate(it.token, silent = true)
@@ -173,7 +173,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
-        session?.let { if (it.token != FreeQuota.FREE_TOKEN) activate(it.token) }
+        session?.let { if (!FreeQuota.isOffline(it.token)) activate(it.token) }
     }
 
     fun logout() {
@@ -182,9 +182,75 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         message = null
     }
 
-    /** Importe une configuration .nexa (texte déjà lu). */
+    /** Importe des liens Xray (vless://, vmess://, trojan://, ss://, socks://, http://, hy2://, wg://) ou un abonnement. */
+    fun importLinks(raw: String?) {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) { toast("Rien à importer."); return }
+        viewModelScope.launch {
+            busy = true
+            try {
+                val body = if (isSubscriptionUrl(text)) withContext(Dispatchers.IO) { fetchText(text) } else text
+                val (list, bad) = ShareLinks.parseSubscriptionWithLinks(body)
+                if (list.isEmpty()) {
+                    val m = if (bad > 0) "Lien non pris en charge ou invalide." else "Aucun lien de serveur trouvé."
+                    message = m; toast(m)
+                } else {
+                    val arr = org.json.JSONArray()
+                    list.forEachIndexed { i, (link, sv) ->
+                        arr.put(org.json.JSONObject()
+                            .put("id", "local-$i")
+                            .put("name", sv.name.ifBlank { "${sv.protocol.uppercase()} ${sv.address}" })
+                            .put("protocol", sv.protocol)
+                            .put("host", sv.address)
+                            .put("port", sv.port)
+                            .put("raw_config", link))
+                    }
+                    val s = Session(FreeQuota.LOCAL_TOKEN, org.json.JSONObject().put("local", true).put("servers", arr))
+                    store.save(s); store.saveSelection(0)
+                    session = s; message = null
+                    toast("${list.size} serveur(s) importé(s)" + (if (bad > 0) ", $bad ignoré(s)" else ""))
+                }
+            } catch (e: Exception) {
+                message = "Import impossible : ${e.message ?: "erreur réseau"}"
+                toast(message ?: "")
+            }
+            busy = false
+        }
+    }
+
+    private fun isSubscriptionUrl(t: String): Boolean {
+        if (t.contains('\n') || t.contains(' ')) return false
+        if (t.startsWith("https://", true)) return true
+        // http://hote:port seul = proxy HTTP ; http://hote/chemin = abonnement
+        return t.startsWith("http://", true) && t.substringAfter("://").substringBefore('#').contains('/') &&
+            t.substringAfter("://").substringBefore('#').substringAfter('/').isNotEmpty()
+    }
+
+    private fun fetchText(url: String): String {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        c.setRequestProperty("User-Agent", "CAMER-VPN")
+        try {
+            if (c.responseCode !in 200..299) throw java.io.IOException("abonnement HTTP ${c.responseCode}")
+            val bytes = c.inputStream.use { it.readNBytesCompat(512 * 1024) }
+            return String(bytes, Charsets.UTF_8)
+        } finally { c.disconnect() }
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (out.size() < max) { val n = read(buf); if (n < 0) break; out.write(buf, 0, n) }
+        return out.toByteArray()
+    }
+
+    /** Importe une configuration .nexa (texte déjà lu), sinon des liens Xray. */
     fun importText(raw: String?) {
         val cfg = NexaFile.parse(raw)
+        if (cfg == null && raw != null && (raw.contains("://") || ShareLinks.b64(raw.trim())?.contains("://") == true)) {
+            importLinks(raw)
+            return
+        }
         if (cfg == null) {
             message = "Fichier de configuration invalide."
             toast("Fichier de configuration invalide.")

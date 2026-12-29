@@ -79,14 +79,14 @@ jobs:
             APP_PLATFORM=android-23
           ls -R "$GITHUB_WORKSPACE/app/src/main/jniLibs"
 
-      # Noyau Xray natif (VLESS, VMess, Trojan) pour arm64-v8a, armeabi-v7a et x86_64
+      # Noyau Xray-core 26.12.22 (version fixée) pour arm64-v8a, armeabi-v7a et x86_64
       - name: Télécharger le noyau Xray
         run: |
           set -e
           mkdir -p xray && cd xray
-          curl -fsSL -o a64.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm64-v8a.zip
-          curl -fsSL -o a32.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-arm32-v7a.zip
-          curl -fsSL -o ax64.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          curl -fsSL -o a64.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-android-arm64-v8a.zip
+          curl -fsSL -o a32.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-arm32-v7a.zip
+          curl -fsSL -o ax64.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip
           unzip -o a64.zip xray -d a64
           unzip -o a32.zip xray -d a32
           unzip -o ax64.zip xray -d ax64
@@ -100,6 +100,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
+      - name: Tests unitaires du générateur Xray
+        run: gradle testReleaseUnitTest --no-daemon --stacktrace
+
+      - name: Vérifier les configs générées avec le vrai Xray 26.12.22
+        run: |
+          set -e
+          ./xray/ax64/xray version | head -1
+          n=0
+          for f in app/build/xray-samples/*.json; do
+            if ./xray/ax64/xray run -test -c "$f" > out.txt 2>&1 && grep -q "Configuration OK" out.txt; then
+              echo "OK   $f"; n=$((n+1))
+            else
+              echo "ÉCHEC $f"; cat out.txt; exit 1
+            fi
+          done
+          test "$n" -gt 0
+          if grep -l -E '"vnext"|"allowInsecure"|"concurrency"|"xudpConcurrency"|"servers"' app/build/xray-samples/*.json; then
+            echo "Ancien format trouvé"; exit 1
+          fi
+          echo "$n configs acceptées par Xray"
 
       - name: Compiler l'APK Release avec la clé permanente CAMER VPN
         env:
@@ -117,7 +138,9 @@ jobs:
           done
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
+          retention-days: 3
           name: CamerVpn-apk
           path: app/build/outputs/apk/*/*.apk
 
@@ -131,5 +154,5 @@ jobs:
           cp "$APK" "$NAME"
           gh release create "v${V}" "$NAME" \
             --title "CAMER VPN v${V}" \
-            --notes "v${V} : Xray sans allowInsecure (verifyPeerCertByName / pinnedPeerCertSha256 facultatifs). Connecté au panel NEXA. Non testé sur téléphone." \
+            --notes "v${V} : Xray-core 26.12.22, format plat (sans vnext/servers ni allowInsecure). VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP, Hysteria2, WireGuard + import de liens et abonnements. Configs validées par xray -test, non testé sur téléphone." \
             --latest || gh release upload "v${V}" "$NAME" --clobber

@@ -210,6 +210,11 @@ fun protoLabel(type: String): String = when (type.lowercase()) {
     "vmess" -> "VMess"
     "vless" -> "VLESS"
     "trojan" -> "Trojan"
+    "ss", "shadowsocks" -> "Shadowsocks"
+    "socks", "socks5" -> "SOCKS5"
+    "http" -> "HTTP"
+    "hysteria", "hysteria2", "hy2" -> "Hysteria2"
+    "wireguard", "wg" -> "WireGuard"
     else -> type.uppercase()
 }
 

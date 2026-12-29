@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.HeadsetMic
@@ -247,9 +248,22 @@ fun CamerWelcome(vm: AppViewModel, onTrial: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 WelcomeTile(Icons.Rounded.FileOpen, "Importer un fichier", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
+                WelcomeTile(Icons.Rounded.ContentPaste, "Coller un lien", Modifier.weight(1f)) {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val txt = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+                    vm.importLinks(txt)
+                }
+            }
+            Text(
+                "Lien vless://, vmess://, trojan://, ss://, socks://, http://, hy2://, wg:// ou lien d'abonnement.",
+                color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 WelcomeTile(Icons.Rounded.HeadsetMic, "Nous contacter", Modifier.weight(1f)) {
                     open("https://chat.whatsapp.com/LgJPzCEhkI9Fby1vEIr42S?s=cl&p=a&mlu=4&ilr=4&iam=2")
                 }
+                Spacer(Modifier.weight(1f))
             }
             Text(
                 "by Muslim Tech Dev", color = Dim, fontSize = 11.sp, textAlign = TextAlign.Center,
